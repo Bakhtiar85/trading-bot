@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gold Bot Dashboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Gold Bot</h1>
+  <span id="mode" class="chip">…</span>
+</header>
+
+<main>
+  <section id="banner" class="banner wait">Connecting…</section>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <h2>Profit curve <small>closed trades</small></h2>
+    <canvas id="equity" height="180"></canvas>
+    <p id="equity-empty" class="muted" hidden>No closed trades yet.</p>
+  </section>
+
+  <section class="panel">
+    <h2>By strategy</h2>
+    <table id="strategies"><thead><tr><th>Strategy</th><th>Trades</th><th>Wins</th><th>Profit</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section class="panel">
+    <h2>Trades <small>tap a row to see the chart and the reason</small></h2>
+    <div class="scroll">
+      <table id="trades">
+        <thead><tr><th>Time</th><th>Strategy</th><th>Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>RR</th><th>Result</th><th>P/L</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="trades-empty" class="muted" hidden>No trades yet.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Skipped setups and alerts</h2>
+    <ul id="events" class="events"></ul>
+    <p id="events-empty" class="muted" hidden>Nothing to report.</p>
+  </section>
+
+  <p class="foot muted">Times are New York time. Refreshes every 15 seconds. <span id="updated"></span></p>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="sheet">
+    <button id="close" class="close" aria-label="Close">&times;</button>
+    <h3 id="m-title"></h3>
+    <p id="m-reason"></p>
+    <canvas id="m-chart" height="280"></canvas>
+    <p class="muted legend">
+      <span class="k entry"></span>entry <span class="k sl"></span>stop <span class="k tp"></span>target
+      <span class="k zone"></span>zone <span class="k inv"></span>structure level
+    </p>
+    <dl id="m-facts" class="facts"></dl>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

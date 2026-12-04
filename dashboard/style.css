@@ -1,0 +1,66 @@
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --text: #1b1f24; --muted: #6a737d; --line: #e3e6ea;
+  --good: #16794c; --bad: #c0352b; --warn: #a15c00; --accent: #2457c5;
+  --good-bg: #e3f4ea; --bad-bg: #fbe7e5; --warn-bg: #fff1d6; --wait-bg: #eceef1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --panel: #181c22; --text: #e8ebef; --muted: #8b95a1; --line: #2a303a;
+    --good: #46c48a; --bad: #ef7b72; --warn: #e5b04a; --accent: #7ba3ff;
+    --good-bg: #13301f; --bad-bg: #3a1a18; --warn-bg: #36290c; --wait-bg: #20252d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.top { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; max-width: 1000px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+h2 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+main { max-width: 1000px; margin: 0 auto; padding: 0 16px 40px; }
+.chip { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--wait-bg); }
+.chip.demo { background: var(--warn-bg); color: var(--warn); }
+.chip.dry { background: var(--wait-bg); color: var(--muted); }
+
+.banner { padding: 12px 14px; border-radius: 10px; font-weight: 600; margin-bottom: 14px; }
+.banner small { display: block; font-weight: 400; opacity: .85; margin-top: 2px; }
+.banner.ok { background: var(--good-bg); color: var(--good); }
+.banner.bad { background: var(--bad-bg); color: var(--bad); }
+.banner.warn { background: var(--warn-bg); color: var(--warn); }
+.banner.wait { background: var(--wait-bg); color: var(--muted); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.card .l { color: var(--muted); font-size: 12px; }
+.card .v { font-size: 20px; font-weight: 700; margin-top: 2px; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+tbody tr.click { cursor: pointer; }
+tbody tr.click:hover { background: var(--wait-bg); }
+.buy { color: var(--good); font-weight: 600; }
+.sell { color: var(--bad); font-weight: 600; }
+.pos { color: var(--good); font-weight: 600; }
+.neg { color: var(--bad); font-weight: 600; }
+.muted { color: var(--muted); }
+canvas { width: 100%; display: block; }
+
+.events { list-style: none; margin: 0; padding: 0; }
+.events li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.events .t { color: var(--muted); font-size: 12px; display: block; }
+.events .error { color: var(--bad); }
+.events .halt { color: var(--warn); }
+.foot { text-align: center; font-size: 12px; }
+
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 16px; z-index: 10; }
+.modal[hidden] { display: none; }
+.sheet { background: var(--panel); border-radius: 12px; padding: 16px; width: 100%; max-width: 760px; position: relative; margin: 20px 0; }
+.close { position: absolute; right: 10px; top: 6px; border: 0; background: none; font-size: 30px; color: var(--muted); cursor: pointer; }
+.legend { font-size: 12px; }
+.k { display: inline-block; width: 12px; height: 3px; margin: 0 4px 2px 10px; vertical-align: middle; }
+.k.entry { background: #2457c5; } .k.sl { background: #c0352b; } .k.tp { background: #16794c; }
+.k.zone { background: #d9a400; height: 8px; opacity: .5; } .k.inv { background: #8b95a1; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
+.facts dt { color: var(--muted); } .facts dd { margin: 0; }

@@ -1,0 +1,9 @@
+# Caddy gets and renews the HTTPS certificate by itself.
+# The dashboard listens only on 127.0.0.1:8012; Caddy is the public door (443).
+#
+# IMPORTANT: a sslip.io name only works when it spells the server's public IP,
+# for example 203-0-113-5.sslip.io for 203.0.113.5. Replace the name below with
+# yours. Ports 80 and 443 must be open on the server firewall; 8012 must NOT be.
+xy-qw-ert-79.sslip.io {
+	reverse_proxy 127.0.0.1:8012
+}

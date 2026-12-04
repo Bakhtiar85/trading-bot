@@ -1,0 +1,14 @@
+[Unit]
+Description=Gold trading bot (Binance DEMO)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=goldbot
+WorkingDirectory=/opt/gold-bot
+ExecStart=/opt/gold-bot/.venv/bin/python -m bot.runner --orders
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Gold bot dashboard (read-only, port 8012)
+After=network-online.target
+
+[Service]
+User=goldbot
+WorkingDirectory=/opt/gold-bot
+ExecStart=/opt/gold-bot/.venv/bin/python -m bot.dashboard --host 127.0.0.1 --port 8012
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
