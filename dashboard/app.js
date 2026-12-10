@@ -98,6 +98,43 @@ function renderTrades(trades) {
   });
 }
 
+function renderScore(sm) {
+  const c = $("score");
+  c.textContent = "";
+  const fix = (n) => n == null ? "-" : String(n);
+  c.append(
+    card("Average win", money(sm.avg_win), "pos"),
+    card("Average loss", sm.avg_loss == null ? "-" : money(-sm.avg_loss), "neg"),
+    card("Realized RR", sm.realized_rr == null ? "-" : "1 : " + sm.realized_rr),
+    card("Planned RR", sm.avg_planned_rr == null ? "-" : "1 : " + sm.avg_planned_rr),
+    card("Profit factor", fix(sm.profit_factor), sm.profit_factor == null ? "" : sm.profit_factor >= 1 ? "pos" : "neg"),
+    card("Per trade", money(sm.expectancy), sm.expectancy > 0 ? "pos" : sm.expectancy < 0 ? "neg" : ""),
+    card("Fees paid", sm.costed_trades ? money(sm.total_fees) : "-"),
+    card("Fee per trade", sm.avg_fee == null ? "-" : money(sm.avg_fee)),
+    card("Before fees", sm.gross_pnl == null ? "-" : money(sm.gross_pnl), sm.gross_pnl > 0 ? "pos" : sm.gross_pnl < 0 ? "neg" : ""),
+    card("Stop/target slippage", sm.avg_exit_slip == null ? "-" : money(sm.avg_exit_slip) + " avg"),
+    card("Entry slippage", sm.avg_entry_slip == null ? "-" : money(sm.avg_entry_slip) + " avg"),
+  );
+  const n = sm.trades_closed;
+  const older = n - (sm.costed_trades || 0);
+  $("score-note").textContent = n < 170
+    ? n + " closed trades. Too few to judge the strategy: about 170 are needed. Profit factor above 1 means winning; realized RR should be near planned RR."
+    : n + " closed trades. Profit factor above 1 means winning.";
+  if (older > 0) $("score-note").textContent += " Fees and slippage cover only the " + (sm.costed_trades || 0) + " trades closed since tracking began; " + older + " older ones have no fee data.";
+  $("score-note").textContent += " Slippage: positive means filled worse than planned.";
+  const tb = document.querySelector("#outcomes tbody");
+  tb.textContent = "";
+  Object.entries(sm.outcomes || {}).sort((a, b) => b[1] - a[1]).forEach(([k, v]) =>
+    tb.append(el("tr", {}, el("td", {}, k), el("td", {}, String(v)))));
+}
+
+function renderSkips(sk) {
+  const tb = document.querySelector("#skips tbody");
+  tb.textContent = "";
+  $("skips-empty").hidden = sk.rows.length > 0;
+  sk.rows.forEach((r) => tb.append(el("tr", {}, el("td", {}, r.reason), el("td", {}, String(r.today)), el("td", {}, String(r.total)))));
+}
+
 function renderEvents(events) {
   const ul = $("events");
   ul.textContent = "";
@@ -115,25 +152,6 @@ function setupCanvas(canvas) {
   g.scale(dpr, dpr);
   g.clearRect(0, 0, w, h);
   return { g, w, h };
-}
-
-function drawEquity(curve) {
-  const canvas = $("equity");
-  $("equity-empty").hidden = curve.length > 0;
-  canvas.hidden = curve.length === 0;
-  if (!curve.length) return;
-  const { g, w, h } = setupCanvas(canvas);
-  const vals = [0, ...curve.map((p) => p.pnl)];
-  const lo = Math.min(...vals), hi = Math.max(...vals), pad = 24;
-  const span = hi - lo || 1;
-  const x = (i) => pad + (i / Math.max(vals.length - 1, 1)) * (w - pad * 2);
-  const y = (v) => h - pad - ((v - lo) / span) * (h - pad * 2);
-  g.strokeStyle = css("--line"); g.beginPath(); g.moveTo(pad, y(0)); g.lineTo(w - pad, y(0)); g.stroke();
-  g.fillStyle = css("--muted"); g.font = "11px system-ui";
-  g.fillText(money(hi), 4, 12); g.fillText(money(lo), 4, h - 4);
-  g.strokeStyle = vals[vals.length - 1] >= 0 ? css("--good") : css("--bad"); g.lineWidth = 2; g.beginPath();
-  vals.forEach((v, i) => (i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))));
-  g.stroke();
 }
 
 function drawTradeChart(canvas, ch) {
@@ -184,6 +202,9 @@ function openTrade(t) {
     ["Size", t.lot + " lot"],
   ];
   if (t.exit != null) rows.splice(2, 0, ["Exit price", price(t.exit)]);
+  if (t.fees != null) rows.push(["Fees paid", money(t.fees) + " (before fees " + money(t.gross_pnl) + ")"]);
+  if (t.exit_slip != null) rows.push(["Exit slippage", money(t.exit_slip) + " (positive = worse than planned)"]);
+  if (t.entry_slip != null) rows.push(["Entry slippage", money(t.entry_slip)]);
   rows.forEach(([k, v]) => facts.append(el("dt", {}, k), el("dd", {}, v)));
   $("modal").hidden = false;
   drawTradeChart($("m-chart"), t.chart || {});
@@ -195,9 +216,9 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("modal")
 /* ------------------------------------------------------------------ main */
 async function refresh() {
   try {
-    const [st, sm, trades, events] = await Promise.all([get("/api/status"), get("/api/summary"), get("/api/trades"), get("/api/events")]);
-    renderStatus(st); renderCards(st, sm); renderStrategies(sm); drawEquity(sm.equity_curve);
-    renderTrades(trades); renderEvents(events);
+    const [st, sm, trades, events, skips] = await Promise.all([get("/api/status"), get("/api/summary"), get("/api/trades"), get("/api/events"), get("/api/skips")]);
+    renderStatus(st); renderCards(st, sm); renderScore(sm); renderStrategies(sm);
+    renderTrades(trades); renderEvents(events); renderSkips(skips);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString("en-GB", { timeZone: NY }) + " NY.";
   } catch (err) {
     const b = $("banner");

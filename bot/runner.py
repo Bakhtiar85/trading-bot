@@ -29,6 +29,7 @@ from .engine import commit, decide
 from .exchange.binance import DEMO, BinanceError, BinanceFutures
 from .guard import DailyGuard
 from .journal import Journal
+from .sessions import weekend_flatten_due
 
 log = logging.getLogger("bot")
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,7 +72,9 @@ def settle_closed_trade(ex, journal: Journal, symbol: str) -> None:
         return  # fills not visible yet; try again next cycle
     qty = sum(float(f["qty"]) for f in exits)
     exit_price = sum(float(f["price"]) * float(f["qty"]) for f in exits) / qty
-    pnl = sum(float(f.get("realizedPnl", 0)) - float(f.get("commission", 0)) for f in fills)
+    fees = sum(float(f.get("commission", 0)) for f in fills)
+    gross = sum(float(f.get("realizedPnl", 0)) for f in fills)
+    pnl = gross - fees
     sl, tp = t["sl"], t["tp"]
     tol = 0.2 * abs(tp - sl)
     if abs(exit_price - tp) <= tol:
@@ -81,8 +84,20 @@ def settle_closed_trade(ex, journal: Journal, symbol: str) -> None:
     else:
         outcome = "closed by bot (daily limit or manual)"
     ex.cancel_conditionals(symbol)  # remove the leftover SL/TP trigger
-    journal.record_close(t["id"], exit=round(exit_price, 2), pnl=round(pnl, 2), outcome=outcome)
-    log.info("TRADE CLOSED %s | %s | exit %.2f | P/L %.2f", t["id"], outcome, exit_price, pnl)
+    sign = 1 if t["direction"] == "buy" else -1
+    # Slippage in dollars; positive = worse than planned. Exit is measured against the stop or target it hit.
+    exit_slip = None
+    if outcome == "stop loss":
+        exit_slip = (sl - exit_price) * sign * qty
+    elif outcome == "take profit":
+        exit_slip = (tp - exit_price) * sign * qty
+    entry_slip = None
+    if t.get("planned_entry") is not None and t.get("fill") is not None:
+        entry_slip = (float(t["fill"]) - float(t["planned_entry"])) * sign * qty
+    r2 = lambda v: None if v is None else round(v, 3)
+    journal.record_close(t["id"], exit=round(exit_price, 2), pnl=round(pnl, 2), outcome=outcome,
+                         fees=r2(fees), gross_pnl=r2(gross), exit_slip=r2(exit_slip), entry_slip=r2(entry_slip))
+    log.info("TRADE CLOSED %s | %s | exit %.2f | P/L %.2f | fees %.2f", t["id"], outcome, exit_price, pnl, fees)
 
 
 def cycle(ex, guard, args, journal: Journal, mem: dict) -> None:
@@ -121,6 +136,14 @@ def cycle(ex, guard, args, journal: Journal, mem: dict) -> None:
         return finish("Halted: daily loss limit reached")
     mem["halt_logged"] = False
 
+    if weekend_flatten_due(now, DEFAULT):
+        if args.orders and positions:
+            log.warning("weekend: gold market closes, closing the open trade")
+            ex.close_all(args.symbol)
+            journal.record_event("weekend", "Open trade closed before the weekend (gold market is closed Fri 17:00 - Sun 18:00 NY).")
+        log.info("weekend: no trading")
+        return finish("Weekend: gold market closed")
+
     d = decide(data, balance, equity, positions, guard, tp_pct=args.tp_pct, cfg=DEFAULT)
     if not d.trade:
         log.info("no trade: %s | price %.2f", d.reason, data.price)
@@ -138,7 +161,7 @@ def cycle(ex, guard, args, journal: Journal, mem: dict) -> None:
                dry_run=not args.orders, chart=chart_snapshot(data, s, p))
     if args.orders:
         res = ex.place_trade(args.symbol, p)
-        rec.update(fill=res["fill"], entry=round(res["fill"], 2), sl=res["sl"], tp=res["tp"], qty=res["qty"])
+        rec.update(planned_entry=rec["entry"], fill=res["fill"], entry=round(res["fill"], 2), sl=res["sl"], tp=res["tp"], qty=res["qty"])
         log.info("ORDER PLACED qty %s fill %.2f SL %.2f TP %.2f", res["qty"], res["fill"], res["sl"], res["tp"])
     else:
         log.info("DRY RUN: no order sent")

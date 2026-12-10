@@ -119,6 +119,18 @@ def choose_rr(
     for pct in pcts:
         for rr in sorted(cfg.rr_options, reverse=True):
             plan = build_plan(direction, entry, balance, rr, pct, human_lot, cfg)
-            if abs(entry - plan.sl) >= needed:
+            if abs(entry - plan.sl) >= needed and fee_share_ok(plan, cfg):
                 return plan
     return None
+
+
+def round_trip_fee(entry: float, lot: float, cfg: Config = DEFAULT) -> float:
+    """Estimated fee for opening and closing with market orders, in account currency."""
+    return entry * lot * cfg.contract_size * 2 * cfg.taker_fee_pct / 100.0
+
+
+def fee_share_ok(plan: TradePlan, cfg: Config = DEFAULT) -> bool:
+    """Fees must stay a small part of the planned loss, or small stops just bleed away."""
+    if cfg.max_fee_share_pct <= 0:
+        return True
+    return round_trip_fee(plan.entry, plan.lot, cfg) <= plan.sl_amount * cfg.max_fee_share_pct / 100.0

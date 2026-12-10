@@ -40,6 +40,11 @@ class Config:
     daily_loss_limit_pct: float = 10.0  # of balance at day start (ASSUMPTION: start-of-day)
     max_trades_per_day: int = 10
     max_open_trades: int = 1
+    weekend_guard: bool = True  # live gold is closed Fri 17:00 -> Sun 18:00 NY; the demo is not (ASSUMPTION: copy live)
+    weekend_close_hour: int = 17  # Friday hour (NY) when the live market closes
+    weekend_flat_minutes: int = 10  # close open trades this many minutes before that
+    taker_fee_pct: float = 0.04  # exchange fee per side, % of position value (read from the demo account: taker 0.04%, maker 0%)
+    max_fee_share_pct: float = 30.0  # skip a setup if round-trip fees exceed this % of its planned loss; 0 = off
 
     # --- Lot size ---------------------------------------------------------
     fixed_lot: float = 0.001  # 0.1 oz, sized for a $50 capital (0.01 = 1 oz suits $500)
@@ -118,6 +123,11 @@ All times are New York time. Summer and winter time changes are handled automati
 | `default_tp_pct` | `5` | Take profit % used only when a plan is built without choosing one. In normal running the bot tries `tp_pct_options` instead, so this rarely matters. | `tp_pct_options`. |
 | `daily_loss_limit_pct` | `10` | If the day's loss, counting an open trade's floating loss, reaches this % of the balance at the start of the day (18:00), the bot closes everything and stops until the next day. ASSUMPTION: measured from the start of the day. | `initial_capital`, `day_start_hour`. |
 | `max_trades_per_day` | `10` | At most this many trades per trading day. | `day_start_hour`. |
+| `weekend_guard` | `True` | Live Binance gold is closed from Friday 17:00 to Sunday 18:00 New York time, but the demo keeps trading. With this on, the bot opens nothing in that window and closes any open trade just before it, so demo results match what live could do. ASSUMPTION: not a rule from the trader's document. | `weekend_close_hour`, `weekend_flat_minutes`, `day_start_hour`. |
+| `weekend_close_hour` | `17` | Friday hour (NY time) when the live market closes. | `weekend_guard`. |
+| `weekend_flat_minutes` | `10` | Open trades are closed this many minutes before the Friday close, so nothing is held over the weekend. | `weekend_guard`. |
+| `taker_fee_pct` | `0.04` | Exchange fee per side, as % of the position value. Entry and exit are market orders, so a trade pays it twice. Read from the Binance demo account (taker 0.04%, maker 0%); recheck if the exchange changes its promotion. | `max_fee_share_pct`, `fixed_lot`. |
+| `max_fee_share_pct` | `30` | Fee guard. If a trade's round-trip fees would be more than this % of its planned loss, the setup is skipped, or the bot tries the wider 10% / 1:2 combination. 0 turns it off. Added because with a small stop, fees alone were eating the account. | `taker_fee_pct`, `tp_pct_options`, `rr_options`. |
 | `max_open_trades` | `1` | Never more than one trade open at once. | Daily guard. |
 
 ## 4. Lot size

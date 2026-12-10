@@ -18,9 +18,11 @@
   <section class="cards" id="cards"></section>
 
   <section class="panel">
-    <h2>Profit curve <small>closed trades</small></h2>
-    <canvas id="equity" height="180"></canvas>
-    <p id="equity-empty" class="muted" hidden>No closed trades yet.</p>
+    <h2>Scorecard <small>closed trades only</small></h2>
+    <div class="cards" id="score"></div>
+    <p id="score-note" class="muted"></p>
+    <h3 class="sub">How trades ended</h3>
+    <table id="outcomes"><thead><tr><th>Result</th><th>Trades</th></tr></thead><tbody></tbody></table>
   </section>
 
   <section class="panel">
@@ -40,7 +42,13 @@
   </section>
 
   <section class="panel">
-    <h2>Skipped setups and alerts</h2>
+    <h2>Why setups were skipped <small>counts</small></h2>
+    <table id="skips"><thead><tr><th>Reason</th><th>Today</th><th>All time</th></tr></thead><tbody></tbody></table>
+    <p id="skips-empty" class="muted" hidden>No skipped setups yet.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Alerts</h2>
     <ul id="events" class="events"></ul>
     <p id="events-empty" class="muted" hidden>Nothing to report.</p>
   </section>

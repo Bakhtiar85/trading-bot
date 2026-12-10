@@ -64,3 +64,5 @@ canvas { width: 100%; display: block; }
 .k.zone { background: #d9a400; height: 8px; opacity: .5; } .k.inv { background: #8b95a1; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
 .facts dt { color: var(--muted); } .facts dd { margin: 0; }
+h3.sub { font-size: 13px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
+#score { margin-bottom: 8px; }

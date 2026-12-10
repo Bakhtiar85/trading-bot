@@ -37,7 +37,7 @@ def get(url, auth=None, method="GET"):
 
 def test_password_required_everywhere_except_healthz(server):
     base, _ = server
-    for path in ("/", "/api/status", "/api/trades", "/api/summary", "/api/events", "/app.js"):
+    for path in ("/", "/api/status", "/api/trades", "/api/summary", "/api/events", "/api/skips", "/app.js"):
         code, _, headers = get(base + path)
         assert code == 401 and "Basic" in headers["WWW-Authenticate"], path
     assert get(base + "/api/status", "trader:wrong")[0] == 401
@@ -51,7 +51,9 @@ def test_api_with_password(server):
     assert code == 200 and st["price"] == 3600.0 and st["alive"] is True
     assert headers["Cache-Control"] == "no-store"
     assert json.loads(get(base + "/api/trades", "trader:secret")[1])[0]["id"] == "S2:sell:1"
-    assert json.loads(get(base + "/api/events", "trader:secret")[1])[0]["message"] == "S3 no proper RR"
+    assert json.loads(get(base + "/api/events", "trader:secret")[1]) == []  # skipped lines are counted, not listed
+    skips = json.loads(get(base + "/api/skips", "trader:secret")[1])["rows"]
+    assert skips[0]["reason"] == "S3 no proper RR" and skips[0]["total"] == 1
     assert json.loads(get(base + "/api/summary", "trader:secret")[1])["trades_total"] == 1
 
 

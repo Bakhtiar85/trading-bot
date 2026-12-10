@@ -187,6 +187,17 @@ class BinanceFutures:
             except BinanceError as e_old:
                 raise BinanceError(e_old.code, f"algo: {e_algo.msg} | legacy: {e_old.msg}") from e_old
 
+    def _take_profit_limit(self, symbol: str, side: str, qty: float, price: float) -> dict:
+        """Take profit as a resting reduce-only LIMIT order: it pays the maker fee (0% on the
+        demo) instead of the taker fee. Falls back to a take-profit market trigger if the
+        exchange refuses the limit order, so the trade is never left without a target."""
+        try:
+            return self._call("POST", self.base, "/fapi/v1/order",
+                              {"symbol": symbol, "side": side, "type": "LIMIT", "timeInForce": "GTC",
+                               "quantity": qty, "price": price, "reduceOnly": "true"}, signed=True)
+        except BinanceError:
+            return self._conditional(symbol, side, "TAKE_PROFIT_MARKET", price)
+
     def place_trade(self, symbol: str, plan: TradePlan) -> dict:
         """Market entry, then SL and TP anchored to the actual fill price.
 
@@ -204,7 +215,7 @@ class BinanceFutures:
         tp = self.round_price(symbol, avg + (plan.tp - plan.entry))
         try:
             sl_o = self._conditional(symbol, exit_side, "STOP_MARKET", sl)
-            tp_o = self._conditional(symbol, exit_side, "TAKE_PROFIT_MARKET", tp)
+            tp_o = self._take_profit_limit(symbol, exit_side, qty, tp)
         except Exception:
             self.close_all(symbol)
             raise

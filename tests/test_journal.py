@@ -111,3 +111,40 @@ def test_settle_waits_when_no_exit_fill_yet(tmp_path):
     j.record_open(open_rec())
     settle_closed_trade(FakeEx([{"side": "BUY", "price": "100", "qty": "1", "realizedPnl": "0", "commission": "0"}]), j, "X")
     assert j.unclosed() is not None
+
+
+def test_skip_counts_split_reasons_and_scorecard():
+    from datetime import datetime, timezone
+    from bot.journal import count_skips, summarize
+    ev = [
+        {"kind": "skipped", "time": "2026-12-10T20:00:00+00:00", "message": "S2 already traded; S3 no proper RR"},
+        {"kind": "skipped", "time": "2026-12-09T20:00:00+00:00", "message": "S3 no proper RR"},
+        {"kind": "halt", "time": "2026-12-10T20:00:00+00:00", "message": "x"},
+    ]
+    rows = {r["reason"]: r for r in count_skips(ev, now=datetime(2026, 12, 10, 21, 0, tzinfo=timezone.utc))["rows"]}
+    assert rows["S3 no proper RR"]["total"] == 2 and rows["S3 no proper RR"]["today"] == 1
+    assert rows["S2 already traded"]["total"] == 1
+    trades = [dict(id=str(i), strategy="S3", rr=3, pnl=p, outcome=o, closed_at="2026-12-10T20:00:00+00:00")
+              for i, (p, o) in enumerate([(3.0, "take profit"), (-1.0, "stop loss"), (-2.0, "stop loss")])]
+    sm = summarize(trades)
+    assert sm["avg_win"] == 3.0 and sm["avg_loss"] == 1.5 and sm["realized_rr"] == 2.0
+    assert sm["profit_factor"] == 1.0 and sm["expectancy"] == 0.0
+    assert sm["outcomes"] == {"take profit": 1, "stop loss": 2}
+
+
+def test_settle_records_fees_and_slippage(tmp_path):
+    j = Journal(tmp_path)
+    rec = open_rec()
+    rec.update(planned_entry=rec["entry"] - 0.5, fill=rec["entry"])  # entered 0.5 worse than planned (buy)
+    j.record_open(rec)
+    sl = rec["sl"]
+    ex = FakeEx([
+        {"side": "BUY", "price": str(rec["entry"]), "qty": "1", "realizedPnl": "0", "commission": "0.15"},
+        {"side": "SELL", "price": str(sl - 0.3), "qty": "1", "realizedPnl": "-10", "commission": "0.15"},  # stop filled 0.3 worse
+    ])
+    settle_closed_trade(ex, j, "XAUUSDT")
+    t = j.trades()[0]
+    assert t["fees"] == 0.3 and t["gross_pnl"] == -10.0 and t["pnl"] == -10.3
+    assert t["exit_slip"] == 0.3 and t["entry_slip"] == 0.5
+    sm = summarize(j.trades())
+    assert sm["total_fees"] == 0.3 and sm["avg_exit_slip"] == 0.3 and sm["gross_pnl"] == -10.0

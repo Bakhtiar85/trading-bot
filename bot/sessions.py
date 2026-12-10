@@ -54,6 +54,29 @@ def in_no_trade_window(now: datetime, cfg: Config = DEFAULT) -> bool:
     return cfg.no_trade_start_hour <= h < cfg.no_trade_end_hour
 
 
+def _fri_close(local: datetime, cfg: Config) -> datetime:
+    return _at(local - timedelta(days=local.weekday() - 4), cfg.weekend_close_hour)
+
+
+def weekend_closed(now: datetime, cfg: Config = DEFAULT) -> bool:
+    """Live gold is shut from Friday `weekend_close_hour` to Sunday `day_start_hour` (NY time)."""
+    if not cfg.weekend_guard:
+        return False
+    local = to_ny(now, cfg)
+    wd = local.weekday()  # Mon=0 ... Sun=6
+    return (wd == 4 and local.hour >= cfg.weekend_close_hour) or wd == 5 or (wd == 6 and local.hour < cfg.day_start_hour)
+
+
+def weekend_flatten_due(now: datetime, cfg: Config = DEFAULT) -> bool:
+    """True from a few minutes before the Friday close through the weekend: open trades must go."""
+    if not cfg.weekend_guard:
+        return False
+    if weekend_closed(now, cfg):
+        return True
+    local = to_ny(now, cfg)
+    return local.weekday() == 4 and local >= _fri_close(local, cfg) - timedelta(minutes=cfg.weekend_flat_minutes)
+
+
 def current_session(now: datetime, cfg: Config = DEFAULT) -> SessionWindow | None:
     """Liquidity session containing `now`, or None inside the 16:00-18:00 gap."""
     local = to_ny(now, cfg)

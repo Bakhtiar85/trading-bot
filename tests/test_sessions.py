@@ -57,3 +57,16 @@ def test_key_candles_follow_ny_time_in_summer_and_winter():
     assert is_key_candle_open(utc(2026, 12, 1, 14, 0))  # 09:00 EST
     assert is_key_candle_open(utc(2026, 12, 1, 18, 0))  # 13:00 EST
     assert not is_key_candle_open(utc(2026, 12, 1, 8, 0))  # 03:00 EST
+
+
+def test_weekend_window_matches_live_gold_schedule():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from bot.sessions import weekend_closed, weekend_flatten_due
+    ny = ZoneInfo("America/New_York")
+    t = lambda d, h, m=0: datetime(2026, 12, d, h, m, tzinfo=ny)  # 11 Dec 2026 is a Friday
+    assert not weekend_flatten_due(t(11, 16, 40))   # Friday, market still open
+    assert weekend_flatten_due(t(11, 16, 50))        # 10 min before the close: flatten
+    assert not weekend_closed(t(11, 16, 59)) and weekend_closed(t(11, 17))
+    assert weekend_closed(t(12, 12)) and weekend_closed(t(13, 17, 59))   # Saturday, Sunday before 18:00
+    assert not weekend_closed(t(13, 18)) and not weekend_flatten_due(t(14, 9))  # Sunday 18:00 open, Monday normal

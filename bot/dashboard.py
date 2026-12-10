@@ -94,7 +94,9 @@ def make_server(host: str, port: int, data_dir: str | Path, user: str, password:
             if path == "/api/trades":
                 return self._json(list(reversed(journal.trades()))[:200])  # newest first
             if path == "/api/events":
-                return self._json(journal.events(100))
+                return self._json(journal.events(100, skipped=False))
+            if path == "/api/skips":
+                return self._json(journal.skip_counts())
             self._send(404, b"Not found", "text/plain; charset=utf-8")
 
         def do_POST(self):  # noqa: N802

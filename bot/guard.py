@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config, DEFAULT
-from .sessions import in_no_trade_window, trading_day_key
+from .sessions import in_no_trade_window, trading_day_key, weekend_flatten_due
 
 
 @dataclass
@@ -61,6 +61,8 @@ class DailyGuard:
         self.roll(now, balance)
         if self.must_close_all(now, balance, equity):
             return Decision(False, "daily loss limit reached")
+        if weekend_flatten_due(now, self.cfg):
+            return Decision(False, "weekend: gold market closed (Fri 17:00 - Sun 18:00 NY)")
         if in_no_trade_window(now, self.cfg):
             return Decision(False, "no-trade window 16:00-18:00 NY")
         if open_positions >= self.cfg.max_open_trades:
