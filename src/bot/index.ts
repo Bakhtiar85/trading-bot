@@ -15,6 +15,7 @@
  *     when the grid config fingerprint changes and the process restarts (see prepareState).
  */
 import { configFingerprint } from '../config';
+import { ControlDecision, ControlManager, ControlMode } from '../control';
 import { Exchange, isUnknownOutcome, OrderFees, OrderSnapshot } from '../exchange';
 import {
   computeGridPlan,
@@ -25,6 +26,7 @@ import {
   isSpacingProfitable,
   roundToStep,
 } from '../grid';
+import { atrFraction, suggestRange } from '../grid/suggest';
 import { errorMessage, logger } from '../logger';
 import { ConnectivityEvent, Notifier } from '../notifications';
 import {
@@ -38,11 +40,14 @@ import {
 import type {
   BotStatus,
   Config,
+  GridConfig,
+  RiskConfig,
   HealthReport,
   IncidentContext,
   IncidentType,
   OrderState,
   PersistedState,
+  RiskDecision,
   Side,
   StatusSnapshot,
   SymbolFilters,
@@ -52,6 +57,33 @@ const TERMINAL_ORDER_STATUSES = new Set(['FILLED', 'CANCELED', 'EXPIRED', 'REJEC
 const FAILURE_ALERT_THRESHOLD = 5;
 const STATUS_LOG_INTERVAL_MS = 30 * 60_000;
 const LEDGER_CHECK_INTERVAL_MS = 10 * 60_000;
+
+/** A grid plus the stop-loss that goes with it (what a control-sheet change can set). */
+interface GridChange {
+  grid: GridConfig;
+  stopLossPercent: number;
+}
+
+function sameChange(a: GridChange, b: GridChange): boolean {
+  return (
+    a.grid.lowerBound === b.grid.lowerBound &&
+    a.grid.upperBound === b.grid.upperBound &&
+    a.grid.levels === b.grid.levels &&
+    a.grid.capitalUsdt === b.grid.capitalUsdt &&
+    a.stopLossPercent === b.stopLossPercent
+  );
+}
+
+function describeGrid(g: GridConfig, stopLossPercent: number): string {
+  return `${g.lowerBound}-${g.upperBound}, ${g.levels} levels, ${g.capitalUsdt} USDT, stop-loss ${stopLossPercent}%`;
+}
+
+type HaltKind = NonNullable<PersistedState['haltKind']>;
+const HALT_LABELS: Record<HaltKind, string> = {
+  STOP_LOSS: 'stop-loss',
+  BREAKOUT_EXIT: 'breakout exit',
+  MANUAL_EXIT: 'manual exit',
+};
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -85,6 +117,19 @@ export class GridBot {
   private lastTickAttemptAt: number | null = null;
   private lastStatusLogAt = 0;
   private lastLedgerCheckAt = 0;
+  /** Current daily control mode and the last decision seen (for change detection and display). */
+  private controlMode: ControlMode = 'RUN';
+  private controlKey: string | null = null;
+  private lastControl: ControlDecision | null = null;
+  /** Why a pending sheet grid change hasn't started yet, and the last sheet problem emailed. */
+  private pendingBlocker: string | null = null;
+  private lastSettingsIssue: string | null = null;
+  /** Today's range suggestion (see refreshSuggestion). */
+  private suggestion: NonNullable<StatusSnapshot['suggestion']> | null = null;
+  private suggestionDay = '';
+  private suggestionTriedAt = Number.NEGATIVE_INFINITY;
+  /** Consecutive checks the current pause/sell rule has triggered on (see CONFIRM_CHECKS). */
+  private riskStreak: { key: string; count: number } | null = null;
   private ledgerMismatches = 0;
   private ledgerAlertSent = false;
 
@@ -93,10 +138,27 @@ export class GridBot {
     private readonly exchange: Exchange,
     private readonly store: StateStore,
     private readonly notifier: Notifier,
+    /** Daily control sheet; disabled (always RUN) unless one is configured. */
+    private readonly control: ControlManager = new ControlManager(null, {
+      pollMs: 0,
+      timeZone: 'UTC',
+      defaultMode: 'HOLD',
+      firstRow: 1,
+    }),
   ) {}
 
   get symbol(): string {
     return this.config.grid.symbol;
+  }
+
+  /** The grid this session trades: from .env, or from your control sheet if a sheet change started the session. */
+  private get activeGrid(): GridConfig {
+    return this.state?.grid ?? this.config.grid;
+  }
+
+  /** Risk rules for this session: .env, with the session's stop-loss (the sheet may only tighten it). */
+  private get activeRisk(): RiskConfig {
+    return { ...this.config.risk, stopLossPercent: this.state?.stopLossPercent ?? this.config.risk.stopLossPercent };
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -117,23 +179,44 @@ export class GridBot {
     await this.checkApiKeyPermissions();
     this.filters = await retry('Load symbol filters', () => this.exchange.getSymbolFilters(grid.symbol));
 
-    // Validates capital vs. exchange minimums up-front (throws GridError on a bad config).
-    const plan = computeGridPlan(grid, this.filters);
+    const crashedLastRun = await this.prepareState();
+
+    // Validate the grid this session trades (from .env, or from your sheet) against the exchange
+    // minimums up-front (throws GridError on a bad config).
+    const active = this.activeGrid;
+    const fromEnv: GridChange = { grid, stopLossPercent: this.config.risk.stopLossPercent };
+    if (!sameChange({ grid: active, stopLossPercent: this.activeRisk.stopLossPercent }, fromEnv)) {
+      logger.info('Session grid set from your control sheet', {
+        range: `${active.lowerBound}-${active.upperBound}`,
+        levels: active.levels,
+        capital: active.capitalUsdt,
+        stopLoss: this.activeRisk.stopLossPercent,
+      });
+    }
+    const plan = computeGridPlan(active, this.filters);
     if (!isSpacingProfitable(plan)) {
       logger.warn(
         `Grid spacing ${gridSpacingPercent(plan).toFixed(3)}% is below the round-trip fee ` +
           `(~${(ESTIMATED_FEE_RATE * 200).toFixed(2)}%); trades will likely lose money. Consider fewer levels.`,
       );
     }
-
-    const crashedLastRun = await this.prepareState();
     const price = await retry('Fetch price', () => this.exchange.getPrice(grid.symbol));
     this.lastPrice = price;
 
     if (crashedLastRun) await this.reportCrashRestart(price);
 
+    // Recorded without an email: the "Started" email below already shows the control mode.
+    const control = await this.control.get();
+    this.noteControl(control, false);
+
     if (this.state.status === 'RUNNING') {
-      if (!this.state.gridPlaced) await this.initializeGrid(price);
+      if (control.mode === 'EXIT') {
+        await this.haltAndLiquidate(price, this.manualExitReason(control), 'MANUAL_EXIT');
+      } else if (!this.state.gridPlaced) {
+        // The initial market buy is a new purchase: only on a RUN day.
+        if (control.mode === 'RUN') await this.initializeGrid(price);
+        else logger.info(`Control mode is ${control.mode}; the grid will be placed on the first RUN check`);
+      }
     } else {
       logger.warn(`Bot is ${this.state.status} (${this.state.statusReason ?? 'no reason recorded'}). ` +
         'It will not trade. Change the grid settings in .env and restart to start a new session.');
@@ -141,6 +224,7 @@ export class GridBot {
       await this.cancelAllGridOrders();
     }
 
+    await this.refreshSuggestion(price);
     await this.notifier.status('Started', this.snapshot());
     this.state.lastHeartbeatAt = new Date().toISOString();
     this.save();
@@ -202,6 +286,8 @@ export class GridBot {
         logger.info(`Previous session state archived to ${archived}`);
       }
       this.state = createInitialState(fingerprint, this.symbol, this.config.grid.capitalUsdt);
+      this.state.grid = { ...this.config.grid };
+      this.state.stopLossPercent = this.config.risk.stopLossPercent;
       logger.info(`New session ${this.state.sessionId}`);
     }
 
@@ -228,7 +314,7 @@ export class GridBot {
 
   /** First-time setup: buy the coins needed for sell-side slots, then mark the grid as placed. */
   private async initializeGrid(price: number): Promise<void> {
-    const { grid } = this.config;
+    const grid = this.activeGrid;
 
     if (price < grid.lowerBound || price > grid.upperBound) {
       await this.pause(price, `Price ${price} was outside the grid range at start; no orders were placed`, [
@@ -384,37 +470,67 @@ export class GridBot {
       }
     }
 
+    // Your daily decision from the control sheet (re-read at most every CONTROL_POLL_MINUTES).
+    let liquidatedThisCheck = false;
+    const control = await this.control.get();
+    await this.noteControl(control, true);
+    if (control.mode === 'EXIT' && this.state.status !== 'STOPPED') {
+      await this.haltAndLiquidate(price, this.manualExitReason(control), 'MANUAL_EXIT');
+      liquidatedThisCheck = true;
+    }
+    // Grid values typed in the sheet (columns D-H): validated, then started as a fresh session
+    // once it's safe (no coins held, price inside the new range, enough USDT).
+    await this.handleSheetSettings(control);
+    if (!liquidatedThisCheck) await this.maybeApplyPending(control, price);
+
+    // The hard safety rules always run, whatever the control mode.
     const decision = evaluateRisk({
       price,
       ledger: this.state.ledger,
-      grid: this.config.grid,
-      risk: this.config.risk,
+      grid: this.activeGrid,
+      risk: this.activeRisk,
       status: this.state.status,
       breakoutAlertActive: this.state.breakoutAlertActive,
     });
 
-    switch (decision.action) {
-      case 'STOP_LOSS':
-        await this.stopLoss(price, decision.drawdownPercent);
-        break;
-      case 'BREAKOUT_PAUSE':
-        await this.pause(price, `Price ${price} broke ${decision.direction.toLowerCase()} the grid range`, []);
-        break;
-      case 'BREAKOUT_ALERT':
-        await this.breakoutAlert(price, decision.direction);
-        break;
-      case 'NONE':
-        if (this.state.breakoutAlertActive && price >= this.config.grid.lowerBound && price <= this.config.grid.upperBound) {
-          logger.info('Price is back inside the grid range');
-          this.state.breakoutAlertActive = false;
-          this.save();
-        }
-        break;
+    if (decision.action === 'NONE') {
+      this.riskStreak = null;
+      if (this.state.breakoutAlertActive && price >= this.activeGrid.lowerBound && price <= this.activeGrid.upperBound) {
+        logger.info('Price is back inside the grid range');
+        this.state.breakoutAlertActive = false;
+        this.save();
+      }
+    } else if (this.confirmed(decision, price)) {
+      switch (decision.action) {
+        case 'STOP_LOSS':
+          await this.haltAndLiquidate(
+            price,
+            `Drawdown ${decision.drawdownPercent.toFixed(2)}% exceeded stop-loss ${this.activeRisk.stopLossPercent}%`,
+            'STOP_LOSS',
+            decision.drawdownPercent,
+          );
+          liquidatedThisCheck = true;
+          break;
+        case 'BREAKOUT_EXIT':
+          await this.haltAndLiquidate(
+            price,
+            `Price ${price} broke below the grid range (${this.activeGrid.lowerBound}); sold to limit losses`,
+            'BREAKOUT_EXIT',
+          );
+          liquidatedThisCheck = true;
+          break;
+        case 'BREAKOUT_PAUSE':
+          await this.pause(price, `Price ${price} broke ${decision.direction.toLowerCase()} the grid range`, []);
+          break;
+        case 'BREAKOUT_ALERT':
+          await this.breakoutAlert(price, decision.direction);
+          break;
+      }
     }
 
     if (this.state.status === 'RUNNING') {
-      await this.ensureOrders();
-    } else if (this.state.status === 'STOPPED' && !this.state.liquidationComplete && decision.action !== 'STOP_LOSS') {
+      await this.applyControlMode(control.mode, price);
+    } else if (this.state.status === 'STOPPED' && !this.state.liquidationComplete && !liquidatedThisCheck) {
       // Unfinished stop-loss sells are retried on later checks, not straight after the attempt.
       await this.retryLiquidation(price);
     }
@@ -424,7 +540,7 @@ export class GridBot {
       price,
       status: this.state.status,
       equity: Number(equity.toFixed(2)),
-      drawdownPct: Number(computeDrawdownPercent(this.config.grid.capitalUsdt, equity).toFixed(2)),
+      drawdownPct: Number(computeDrawdownPercent(this.activeGrid.capitalUsdt, equity).toFixed(2)),
     });
 
     try {
@@ -433,6 +549,7 @@ export class GridBot {
       logger.warn('Ledger check failed', { error: errorMessage(err) });
     }
 
+    await this.refreshSuggestion(price);
     await this.maybeHeartbeat();
   }
 
@@ -453,7 +570,7 @@ export class GridBot {
       this.state.ledger,
       { base: total(this.filters.baseAsset), quote: total(this.filters.quoteAsset) },
       price,
-      this.config.grid.capitalUsdt,
+      this.activeGrid.capitalUsdt,
     );
 
     if (!check.exceeded) {
@@ -552,16 +669,282 @@ export class GridBot {
       if (snap.executedQty > 0) {
         this.applyExecution(slot.side, snap.executedQty, snap.cummulativeQuoteQty, await this.feesFor(snap));
       }
-      logger.warn(`Slot ${slot.index}: order ${snap.clientOrderId} ended as ${snap.status}; will re-place`, {
+      // While pausing/stopping, the bot cancelled the order itself and won't re-place it.
+      const next =
+        this.state.status !== 'RUNNING'
+          ? ` (bot is ${this.state.status})`
+          : this.controlMode !== 'RUN'
+            ? ` (control mode ${this.controlMode})`
+            : '; will re-place';
+      logger.warn(`Slot ${slot.index}: order ${snap.clientOrderId} ended as ${snap.status}${next}`, {
         executedQty: snap.executedQty,
       });
     }
     this.clearOrder(slot);
   }
 
-  /** Place an order for every slot that doesn't have one. Only ever called while RUNNING. */
-  private async ensureOrders(): Promise<void> {
-    const pending = this.state.slots.filter((s) => s.clientOrderId === null);
+  // ---------------------------------------------------------------------------------------------
+  // Daily control sheet
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Make the working orders match the day's mode (only called while RUNNING):
+   *   RUN   normal grid
+   *   HOLD  no buys: cancel working buy orders, keep/place sells so profits can still be taken
+   *   PAUSE no orders at all; coins are kept
+   * (EXIT is handled earlier in the check: it sells everything and stops.)
+   */
+  private async applyControlMode(mode: ControlMode, price: number): Promise<void> {
+    if (mode === 'EXIT') return;
+    if (!this.state.gridPlaced) {
+      if (mode === 'RUN') await this.initializeGrid(price);
+      return;
+    }
+    if (mode === 'RUN') {
+      await this.ensureOrders();
+    } else if (mode === 'HOLD') {
+      await this.cancelSlotOrders((s) => s.side === 'BUY');
+      await this.ensureOrders(true);
+    } else if (this.state.slots.some((s) => s.clientOrderId !== null)) {
+      await this.cancelAllGridOrders();
+    }
+  }
+
+  /** Log every control change; email it too (except at startup, where the Started email covers it). */
+  private async noteControl(c: ControlDecision, notify: boolean): Promise<void> {
+    const key = `${c.mode}|${c.source}|${c.date}|${c.note ?? ''}`;
+    if (key === this.controlKey) return;
+    const previous = this.controlMode;
+    this.controlKey = key;
+    this.controlMode = c.mode;
+    this.lastControl = c;
+    if (c.source === 'disabled') return;
+
+    const where = c.source === 'sheet' ? `row ${c.row ?? '?'}` : 'safe default';
+    logger.info(`Control mode ${previous} -> ${c.mode} (${where})`, { date: c.date, reason: c.reason, note: c.note });
+    if (!notify) return;
+    const lines = [
+      `The bot's daily control mode is now ${c.mode} (was ${previous}).`,
+      '',
+      `Date:    ${c.date}`,
+      `Source:  ${c.source === 'sheet' ? `your control sheet, row ${c.row ?? '?'}` : 'safe default (no valid entry for today)'}`,
+      `Reason:  ${c.reason || '-'}`,
+      ...(c.note ? [`Note:    ${c.note}`] : []),
+      '',
+      'RUN = normal grid. HOLD = no new buys, sells continue. PAUSE = no orders, coins kept.',
+      'EXIT = sell everything and stop. The stop-loss and breakout rules apply in every mode.',
+    ].join('\n');
+    if (c.source === 'default') {
+      await this.notifier.alert(`Control sheet: no valid entry, using ${c.mode}`, lines, this.config.binance.useTestnet, this.symbol);
+    } else {
+      await this.notifier.notice(`Control mode ${c.mode}`, lines, this.config.binance.useTestnet, this.symbol);
+    }
+  }
+
+  private manualExitReason(c: ControlDecision): string {
+    return `EXIT from control sheet (${c.date}${c.row ? `, row ${c.row}` : ''})${c.reason ? `: ${c.reason}` : ''}`;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Grid settings from the control sheet (columns D-H)
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * A grid change typed in today's row is validated and recorded as pending. Blank columns mean
+   * "keep the current value", so you only type numbers on the day you want a change.
+   */
+  private async handleSheetSettings(c: ControlDecision): Promise<void> {
+    if (c.source !== 'sheet') return;
+    if (c.settingsError) return this.reportSettingsIssue(c.settingsError);
+    const s = c.settings;
+    if (!s) return;
+
+    const current: GridChange = { grid: this.activeGrid, stopLossPercent: this.activeRisk.stopLossPercent };
+    const requested: GridChange = {
+      grid: {
+        ...current.grid,
+        ...(s.lowerBound !== undefined ? { lowerBound: s.lowerBound } : {}),
+        ...(s.upperBound !== undefined ? { upperBound: s.upperBound } : {}),
+        ...(s.levels !== undefined ? { levels: s.levels } : {}),
+        ...(s.capitalUsdt !== undefined ? { capitalUsdt: s.capitalUsdt } : {}),
+      },
+      stopLossPercent: s.stopLossPercent ?? current.stopLossPercent,
+    };
+
+    if (sameChange(requested, current)) {
+      this.lastSettingsIssue = null;
+      if (this.state.pendingGrid) {
+        logger.info('Pending grid change cancelled: the sheet matches the current grid again');
+        delete this.state.pendingGrid;
+        this.pendingBlocker = null;
+        this.save();
+      }
+      return;
+    }
+    if (this.state.pendingGrid && sameChange(this.state.pendingGrid, requested)) return;
+
+    const problem = this.validateChange(requested);
+    if (problem) return this.reportSettingsIssue(`Row ${c.row ?? '?'}: ${problem}`);
+    this.lastSettingsIssue = null;
+
+    this.state.pendingGrid = { ...requested, requestedAt: new Date().toISOString(), ...(c.row ? { row: c.row } : {}) };
+    this.pendingBlocker = null;
+    this.save();
+    logger.info('Grid change requested from control sheet', { requested: describeGrid(requested.grid, requested.stopLossPercent) });
+    await this.notifier.notice(
+      'Grid change requested',
+      [
+        `Your control sheet (row ${c.row ?? '?'}) asks for a new grid:`,
+        '',
+        `New:      ${describeGrid(requested.grid, requested.stopLossPercent)}`,
+        `Current:  ${describeGrid(current.grid, current.stopLossPercent)}`,
+        '',
+        'It starts as a fresh session as soon as the bot holds no coins, the price is inside the new',
+        'range and enough USDT is free. If the bot is holding coins and you want it now, set the',
+        "day's Mode to EXIT (sells everything), then add a row with RUN and these values.",
+      ].join('\n'),
+      this.config.binance.useTestnet,
+      this.symbol,
+    );
+  }
+
+  /** Static checks on a requested grid; returns why it can't be used, or null. */
+  private validateChange(req: GridChange): string | null {
+    const g = req.grid;
+    if (!(g.upperBound > g.lowerBound)) return `Upper (${g.upperBound}) must be above Lower (${g.lowerBound})`;
+    if (!Number.isInteger(g.levels) || g.levels < 2 || g.levels > 20) return `Levels must be a whole number from 2 to 20 (got ${g.levels})`;
+    if (g.capitalUsdt > this.config.grid.capitalUsdt) {
+      return `Capital ${g.capitalUsdt} is above your .env ceiling (CAPITAL_ALLOCATION_USDT=${this.config.grid.capitalUsdt})`;
+    }
+    if (req.stopLossPercent > this.config.risk.stopLossPercent || req.stopLossPercent < 1) {
+      return `Stop-loss ${req.stopLossPercent}% must be between 1 and your .env STOP_LOSS_PERCENT (${this.config.risk.stopLossPercent}): the sheet can only tighten it`;
+    }
+    try {
+      const plan = computeGridPlan(g, this.filters);
+      if (!isSpacingProfitable(plan)) {
+        return `spacing ${gridSpacingPercent(plan).toFixed(2)}% between levels doesn't cover fees; use fewer levels or a wider range`;
+      }
+    } catch (err) {
+      return errorMessage(err);
+    }
+    return null;
+  }
+
+  /** Email a sheet problem once (not every check), with the current grid and today's suggestion. */
+  private async reportSettingsIssue(message: string): Promise<void> {
+    if (message === this.lastSettingsIssue) return;
+    this.lastSettingsIssue = message;
+    logger.warn(`Control sheet grid settings ignored: ${message}`);
+    const sg = this.suggestion;
+    await this.notifier.alert(
+      'Control sheet: grid settings ignored',
+      [
+        `The grid values in today's row were not used: ${message}`,
+        '',
+        `The bot keeps its current grid: ${describeGrid(this.activeGrid, this.activeRisk.stopLossPercent)}.`,
+        "Today's mode (RUN/HOLD/PAUSE/EXIT) still applies.",
+        ...(sg ? ['', `Suggested range: Lower ${sg.lowerBound}, Upper ${sg.upperBound}, Levels ${sg.levels ?? '-'}`] : []),
+      ].join('\n'),
+      this.config.binance.useTestnet,
+      this.symbol,
+    );
+  }
+
+  /**
+   * Start the pending grid as a fresh session once it's safe. Returns true if a new session started.
+   * It never sells coins to make room: that's what EXIT is for.
+   */
+  private async maybeApplyPending(c: ControlDecision, price: number): Promise<boolean> {
+    const p = this.state.pendingGrid;
+    if (!p) {
+      this.pendingBlocker = null;
+      return false;
+    }
+    let blocker: string | null = null;
+    if (c.mode === 'EXIT') blocker = "waiting: today's mode is EXIT";
+    else if (this.state.status === 'STOPPED' && !this.state.liquidationComplete) blocker = 'waiting: the last sell-off is still being retried';
+    else if (this.state.ledger.base * price >= this.filters.minNotional) {
+      blocker = `waiting until the bot holds no ${this.filters.baseAsset} (set Mode to EXIT to sell now)`;
+    } else if (price < p.grid.lowerBound || price > p.grid.upperBound) {
+      blocker = `waiting: price ${price} is outside the new range`;
+    } else {
+      const balances = await this.exchange.getBalances();
+      const q = balances.get(this.filters.quoteAsset);
+      const usdt = (q?.free ?? 0) + (q?.locked ?? 0); // locked: this session's buy orders, cancelled on switch
+      if (usdt < p.grid.capitalUsdt) blocker = `waiting: only ${usdt.toFixed(2)} ${this.filters.quoteAsset} available, the new grid needs ${p.grid.capitalUsdt}`;
+    }
+    if (blocker) {
+      if (blocker !== this.pendingBlocker) logger.info(`Pending grid change ${blocker}`);
+      this.pendingBlocker = blocker;
+      return false;
+    }
+    await this.startSessionFromSheet(p, price);
+    return true;
+  }
+
+  private async startSessionFromSheet(p: GridChange, price: number): Promise<void> {
+    const old = this.state;
+    const oldEquity = computeEquity(old.ledger, price);
+    logger.warn(`Starting a new session from your control sheet: ${describeGrid(p.grid, p.stopLossPercent)}`);
+    if (old.slots.some((s) => s.clientOrderId !== null)) await this.cancelAllGridOrders();
+    const archived = this.store.archive(old);
+
+    const fresh = createInitialState(old.configFingerprint, this.symbol, p.grid.capitalUsdt);
+    fresh.grid = { ...p.grid };
+    fresh.stopLossPercent = p.stopLossPercent;
+    fresh.running = true;
+    fresh.lastHeartbeatAt = old.lastHeartbeatAt;
+    this.state = fresh;
+    this.save();
+    this.riskStreak = null;
+    this.pendingBlocker = null;
+    this.ledgerMismatches = 0;
+    this.ledgerAlertSent = false;
+
+    await this.notifier.notice(
+      'New grid started from your control sheet',
+      [
+        `New session ${fresh.sessionId}: ${describeGrid(p.grid, p.stopLossPercent)}.`,
+        `Price now: ${price}. Orders are placed on the next check when today's mode is RUN.`,
+        '',
+        `Previous session ${old.sessionId} (${old.status}) ended with equity ~${oldEquity.toFixed(2)} ${this.filters.quoteAsset}`,
+        `against ${old.grid?.capitalUsdt ?? this.config.grid.capitalUsdt} allocated. Its record is kept in ${archived}.`,
+      ].join('\n'),
+      this.config.binance.useTestnet,
+      this.symbol,
+    );
+  }
+
+  /** Today's range suggestion: at most one computation per day (retried hourly if it fails). */
+  private async refreshSuggestion(price: number): Promise<void> {
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (this.suggestionDay === day || now - this.suggestionTriedAt < 3_600_000) return;
+    this.suggestionTriedAt = now;
+    try {
+      // Drop today's still-forming candle from the volatility measure.
+      const atr = atrFraction((await this.exchange.getDailyCandles(this.symbol, 31)).slice(0, -1), 14);
+      const capital = this.state.pendingGrid?.grid.capitalUsdt ?? this.activeGrid.capitalUsdt;
+      const s = suggestRange(price, { symbol: this.symbol, capitalUsdt: capital }, this.filters);
+      this.suggestion = {
+        lowerBound: s.lowerBound,
+        upperBound: s.upperBound,
+        levels: s.levels,
+        atrPercent: atr === null ? null : Number((atr * 100).toFixed(2)),
+        basedOnPrice: price,
+      };
+      this.suggestionDay = day;
+    } catch (err) {
+      logger.warn('Could not compute today\'s range suggestion', { error: errorMessage(err) });
+    }
+  }
+
+  /**
+   * Place an order for every slot that doesn't have one. Only ever called while RUNNING.
+   * With `sellsOnly` (HOLD mode), buy slots are left without an order.
+   */
+  private async ensureOrders(sellsOnly = false): Promise<void> {
+    const pending = this.state.slots.filter((s) => s.clientOrderId === null && (!sellsOnly || s.side === 'SELL'));
     if (pending.length === 0) return;
 
     let freeBase: number | null = null;
@@ -611,18 +994,13 @@ export class GridBot {
     }
   }
 
-  /**
-   * Cancel every order this session has working. Fills discovered while cancelling are booked
-   * into the ledger. Returns human-readable notes about what happened.
-   */
-  private async cancelAllGridOrders(): Promise<string[]> {
-    const notes: string[] = [];
+  /** Cancel the working orders of the slots matching `which`; fills found on the way are booked. */
+  private async cancelSlotOrders(which: (slot: OrderState) => boolean): Promise<{ cancelled: number; failures: number }> {
     let cancelled = 0;
     let failures = 0;
-
     for (const slot of this.state.slots) {
       const id = slot.clientOrderId;
-      if (id === null) continue;
+      if (id === null || !which(slot)) continue;
       try {
         let snap = await this.exchange.cancelOrder(this.symbol, id);
         // Already gone? Find out whether it filled first.
@@ -634,6 +1012,17 @@ export class GridBot {
         logger.error(`Failed to cancel order ${id}`, { error: errorMessage(err) });
       }
     }
+    if (cancelled + failures > 0) this.save();
+    return { cancelled, failures };
+  }
+
+  /**
+   * Cancel every order this session has working. Fills discovered while cancelling are booked
+   * into the ledger. Returns human-readable notes about what happened.
+   */
+  private async cancelAllGridOrders(): Promise<string[]> {
+    const notes: string[] = [];
+    let { cancelled, failures } = await this.cancelSlotOrders(() => true);
 
     // Sweep for any order from this session that isn't tracked (e.g. crash between send and save).
     try {
@@ -684,27 +1073,53 @@ export class GridBot {
     );
   }
 
-  /** Rule 2: drawdown exceeded the stop-loss -> STOP, cancel everything, market-sell, notify. */
-  private async stopLoss(price: number, drawdownPercent: number): Promise<void> {
-    const reason = `Drawdown ${drawdownPercent.toFixed(2)}% exceeded stop-loss ${this.config.risk.stopLossPercent}%`;
-    logger.error(`STOP-LOSS: ${reason}`);
+  /**
+   * Only act on a rule once it has triggered on `confirmChecks` consecutive checks, so a single
+   * spiky price print can't pause the grid or force a sale. A different decision restarts the count.
+   */
+  private confirmed(decision: Exclude<RiskDecision, { action: 'NONE' }>, price: number): boolean {
+    const key = 'direction' in decision ? `${decision.action}:${decision.direction}` : decision.action;
+    const count = this.riskStreak?.key === key ? this.riskStreak.count + 1 : 1;
+    const needed = this.activeRisk.confirmChecks;
+    if (count < needed) {
+      this.riskStreak = { key, count };
+      logger.warn(`Risk rule ${key} triggered at price ${price}; waiting for confirmation (${count}/${needed})`);
+      return false;
+    }
+    this.riskStreak = null;
+    return true;
+  }
+
+  /**
+   * Rule 2 (stop-loss) and the optional downward-breakout exit: STOP, cancel everything,
+   * market-sell, notify. The halt is persisted before any exchange action.
+   */
+  private async haltAndLiquidate(
+    price: number,
+    reason: string,
+    kind: HaltKind,
+    drawdownPercent?: number,
+  ): Promise<void> {
+    logger.error(`${HALT_LABELS[kind].toUpperCase()}: ${reason}`);
     // Persist the halt first; everything after this is best-effort and retried if it fails.
     this.setStatus('STOPPED', reason);
+    this.state.haltKind = kind;
     this.state.liquidationComplete = false;
     this.save();
 
     const actions = await this.liquidate(price);
-    const ctx = this.incidentContext('STOP_LOSS', price, actions);
-    ctx.drawdownPercent = drawdownPercent;
+    const ctx = this.incidentContext(kind, price, actions);
+    if (drawdownPercent !== undefined) ctx.drawdownPercent = drawdownPercent;
     await this.notifier.incident(ctx);
   }
 
   private async retryLiquidation(price: number): Promise<void> {
-    logger.warn('Retrying stop-loss liquidation');
+    const kind = this.state.haltKind ?? 'STOP_LOSS';
+    logger.warn(`Retrying ${HALT_LABELS[kind]} sale`);
     const actions = await this.liquidate(price);
     if (this.state.liquidationComplete) {
       await this.notifier.incident(
-        this.incidentContext('STOP_LOSS', price, ['Completed a stop-loss sell that had previously failed', ...actions]),
+        this.incidentContext(kind, price, ['Completed a protective sale that had previously failed', ...actions]),
       );
     }
   }
@@ -896,7 +1311,8 @@ export class GridBot {
   }
 
   private incidentContext(type: IncidentType, price: number, actionsTaken: string[]): IncidentContext {
-    const { grid, risk } = this.config;
+    const grid = this.activeGrid;
+    const risk = this.activeRisk;
     const equity = computeEquity(this.state.ledger, price);
     return {
       type,
@@ -916,8 +1332,9 @@ export class GridBot {
   }
 
   snapshot(): StatusSnapshot {
-    const { grid } = this.config;
+    const grid = this.activeGrid;
     const equity = this.lastPrice === null ? null : computeEquity(this.state.ledger, this.lastPrice);
+    const pending = this.state.pendingGrid;
     return {
       status: this.state.status,
       statusReason: this.state.statusReason,
@@ -932,6 +1349,21 @@ export class GridBot {
       workingOrders: this.state.slots.filter((s) => s.clientOrderId !== null).length,
       uptimeHours: (Date.now() - this.startedAt) / 3_600_000,
       testnet: this.config.binance.useTestnet,
+      ...(this.lastControl && this.lastControl.source !== 'disabled'
+        ? {
+            control: {
+              mode: this.lastControl.mode,
+              source: this.lastControl.source,
+              date: this.lastControl.date,
+              reason: this.lastControl.reason,
+              ...(this.lastControl.note ? { note: this.lastControl.note } : {}),
+            },
+          }
+        : {}),
+      stopLossPercent: this.activeRisk.stopLossPercent,
+      levels: grid.levels,
+      ...(pending ? { pendingGrid: `${describeGrid(pending.grid, pending.stopLossPercent)} — ${this.pendingBlocker ?? 'applying'}` } : {}),
+      ...(this.suggestion ? { suggestion: this.suggestion } : {}),
     };
   }
 

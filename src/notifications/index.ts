@@ -66,6 +66,8 @@ const fmt = (n: number | null, digits = 2): string => (n === null ? 'n/a' : n.to
 const INCIDENT_TITLES: Record<IncidentContext['type'], string> = {
   BREAKOUT_PAUSE: 'Price left the grid range - bot PAUSED',
   BREAKOUT_ALERT: 'Price left the grid range (alert only)',
+  BREAKOUT_EXIT: 'Price fell below the grid range - sold, bot STOPPED',
+  MANUAL_EXIT: 'EXIT from your control sheet - sold, bot STOPPED',
   STOP_LOSS: 'Stop-loss triggered - bot STOPPED',
   CRASH_RESTART: 'Bot restarted after a crash',
 };
@@ -137,9 +139,26 @@ export function formatStatusEmail(kind: 'Heartbeat' | 'Started', s: StatusSnapsh
     kind === 'Heartbeat' ? 'The grid bot is still running. Current status:' : 'The grid bot has started.',
     '',
     `Status:          ${s.status}${s.statusReason ? ` (${s.statusReason})` : ''}`,
+    ...(s.control
+      ? [
+          `Control mode:    ${s.control.mode} for ${s.control.date}` +
+            (s.control.source === 'default' ? ' (safe default: no valid sheet entry)' : s.control.reason ? ` - ${s.control.reason}` : ''),
+        ]
+      : []),
     `Pair:            ${s.symbol}${s.testnet ? ' (testnet)' : ''}`,
     `Price:           ${fmt(s.price)}`,
-    `Grid range:      ${s.lowerBound} - ${s.upperBound}`,
+    `Grid range:      ${s.lowerBound} - ${s.upperBound}` +
+      (s.levels !== undefined ? `, ${s.levels} levels` : '') +
+      (s.stopLossPercent !== undefined ? `, stop-loss ${s.stopLossPercent}%` : ''),
+    ...(s.pendingGrid ? [`Pending change:  ${s.pendingGrid}`] : []),
+    ...(s.suggestion
+      ? [
+          `Suggested range: Lower ${s.suggestion.lowerBound}, Upper ${s.suggestion.upperBound}, Levels ${s.suggestion.levels ?? '-'}` +
+            ` (+-8% around ${s.suggestion.basedOnPrice}` +
+            (s.suggestion.atrPercent !== null ? `; typical daily move ${s.suggestion.atrPercent}%` : '') +
+            '). Copy into your sheet to use it.',
+        ]
+      : []),
     `Capital:         ${s.capitalUsdt} USDT`,
     `Equity:          ${fmt(s.equityUsdt)} USDT`,
     `Drawdown:        ${fmt(s.drawdownPercent)}%`,
@@ -222,6 +241,16 @@ export class Notifier {
       await withTimeout(this.mailer.send(formatConnectivityEmail(event)), 20_000, 'Connectivity email');
     } catch (err) {
       logger.error('Failed to send connectivity email', { error: errorMessage(err), kind: event.kind });
+    }
+  }
+
+  /** Plain informational email (no Claude summary), e.g. a control-mode change you made. */
+  async notice(title: string, body: string, testnet: boolean, symbol: string): Promise<void> {
+    try {
+      const email = { subject: `${subjectPrefix(testnet)} ${title} (${symbol})`, text: body };
+      await withTimeout(this.mailer.send(email), 20_000, 'Notice email');
+    } catch (err) {
+      logger.error('Failed to send notice email', { error: errorMessage(err), title });
     }
   }
 

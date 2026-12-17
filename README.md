@@ -22,9 +22,10 @@ A TypeScript grid trading bot for Binance **spot**. It buys and sells within a f
 7. [Logs and state](#logs-and-state)
 8. [Emails you will receive](#emails-you-will-receive)
 9. [After a pause or stop: resuming](#after-a-pause-or-stop-resuming)
-10. [Backtesting](#backtesting)
-11. [Project structure](#project-structure)
-12. [Design decisions and assumptions](#design-decisions-and-assumptions)
+10. [Daily control sheet](#daily-control-sheet)
+11. [Backtesting](#backtesting)
+12. [Project structure](#project-structure)
+13. [Design decisions and assumptions](#design-decisions-and-assumptions)
 
 ---
 
@@ -55,7 +56,8 @@ These are implemented as plain `if`/`else` code in [src/risk/index.ts](src/risk/
 
 | # | Trigger | What the bot does |
 |---|---|---|
-| 1 | Price goes above `GRID_UPPER_BOUND` or below `GRID_LOWER_BOUND` | Cancels all its open grid orders, sets status **PAUSED**, emails you. It does **not** sell. |
+| 1 | Price goes above `GRID_UPPER_BOUND` or below `GRID_LOWER_BOUND` | Cancels all its open grid orders, sets status **PAUSED**, emails you. It does **not** sell. **Exception:** with `BREAKOUT_BELOW_ACTION=SELL`, a break *below* the range sells everything and sets **STOPPED** instead, so the bot doesn't hold coins that keep falling. |
+| 1b | Any rule above or below fires | It must fire on `CONFIRM_CHECKS` checks in a row (default 2) before the bot acts, so a single spiky price print can't pause the grid or force a sale. The cost is about one check (1 minute) of delay. |
 | 2 | The bot's holdings (USDT + coins at current price) fall `STOP_LOSS_PERCENT` % or more below `CAPITAL_ALLOCATION_USDT` | Sets status **STOPPED**, cancels all grid orders, **market-sells all coins the bot holds**, emails you. |
 | 3 | After PAUSED or STOPPED | The bot **never resumes by itself**, including after restarts. There is no auto-recentering. See [resuming](#after-a-pause-or-stop-resuming). |
 | 4 | API key can withdraw (mainnet) | Refuses to start. |
@@ -236,6 +238,14 @@ The old state file is archived and any of its remaining open orders are cancelle
 
 **Coins left over from a PAUSED session are not sold, and the new session does not manage them.** They stay in your account for you to handle. The new session starts from `CAPITAL_ALLOCATION_USDT` of free USDT. If you really want to restart with identical settings, stop the bot, move `data/state.json` aside, and start it again.
 
+## Daily control sheet
+
+Optional: steer the bot each day from a Google Sheet that **you** fill in, one row per day with a date, a mode (`RUN`, `HOLD`, `PAUSE` or `EXIT`) and a reason. The bot reads it every 5 minutes with read-only access, accepts only those four words, and falls back to `HOLD` if today's row is missing or unreadable. The stop-loss and breakout rules always win. No AI is involved: the decision is yours.
+
+Optional columns (Lower, Upper, Levels, Capital, Stop-loss %) change the grid. They're validated, never exceed the `.env` ceilings, and start as a fresh session once the bot holds no coins. Each day the bot also suggests a range (±8%, chosen by backtest) that you can copy in.
+
+Setup, the sheet layout and a daily research checklist: [docs/control-sheet.md](docs/control-sheet.md).
+
 ## Backtesting
 
 Test a strategy on past prices before risking money. The backtester replays historical 1-minute BTC/USDT candles and simulates each strategy with the same fees, slippage, $5 minimum order and lot rounding as the live bot. It uses only Binance's public market data: no API key, no orders, and nothing on the VPS.
@@ -281,6 +291,7 @@ src/
   health.ts        optional GET /health endpoint, only when PORT is set
   status/          optional password-protected, read-only status + logs page
   backtest/        historical simulator: data download/cache, strategies, report, CLI
+  control/         optional daily control sheet: Google Sheets reader + RUN/HOLD/PAUSE/EXIT
   index.ts         entrypoint, crash + signal handlers
 ```
 
@@ -292,6 +303,7 @@ These are choices made where the spec was open:
 - **The initial coin purchase is a market buy** of exactly the coins that the slots above the current price need.
 - **Drawdown is measured on the bot's own ledger, not the whole account.** The ledger tracks the USDT and coins the bot started with and traded. Equity = USDT + coins × current price, and drawdown = (capital − equity) / capital. Other funds in your account are ignored, and **the stop-loss only sells coins the bot bought**, never your other holdings.
 - **Fees are read from Binance, not guessed.** On every fill, the bot looks up the fee Binance actually charged and records the exact amounts. Each sell offers exactly the coins its buy delivered, rounded down to Binance's lot step, and never more than the account holds. **Turn on "Use BNB to pay fees"** in Binance and keep a little BNB: the fee then isn't taken from the coins you buy, so the full amount gets sold, and fees are 25% cheaper. BNB fees come from outside the bot's capital, so the ledger doesn't count them, which makes reported equity very slightly optimistic. If the fee lookup ever fails, the bot falls back to assuming 0.1% was taken from the coins.
+- **`BREAKOUT_BELOW_ACTION=SELL` is recommended.** In the November 2026 live run, the default (pause and keep the coins) held BTC while it kept falling, until the stop-loss fired at −15%. Replaying the same period in the backtester, selling on the break below the range would have lost about −6%. In calmer periods the two settings performed the same. The default stays `PAUSE` so existing setups don't change silently.
 - **`BREAKOUT_PAUSE=false` means alert-only.** You get one email per time the price leaves the range, and the grid orders stay in place (they simply stop filling beyond the range). The stop-loss is **always** active. `true` (the default) is strongly recommended.
 - **A session that starts with the price outside the range goes straight to PAUSED** without placing orders, and you get an email.
 - **Orders are tracked by client order ID, reserved before sending.** Each order's ID is saved to disk before the order is sent, and every ID starts with `gb-<sessionId>-`. So after a crash, the bot can always tell whether an order reached Binance, and it can find and cancel any stray orders of its own. Orders you place manually are never touched.

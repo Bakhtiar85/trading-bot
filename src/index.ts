@@ -1,5 +1,6 @@
 import { GridBot } from './bot';
 import { ConfigError, loadConfig } from './config';
+import { ControlManager, GoogleSheetReader } from './control';
 import { Exchange } from './exchange';
 import { configureLogger, errorMessage, logger } from './logger';
 import { startHealthServer } from './health';
@@ -66,7 +67,15 @@ async function main(): Promise<void> {
   if (config.statusPage) startStatusServer(config.statusPage, config.logDir, () => bot);
 
   notifier = new Notifier(createMailer(config.smtp));
-  bot = new GridBot(config, new Exchange(config.binance), new StateStore(config.dataDir), notifier);
+  const cs = config.controlSheet;
+  const control = new ControlManager(cs ? new GoogleSheetReader(cs.spreadsheetId, cs.range, cs.serviceAccountFile) : null, {
+    pollMs: (cs?.pollMinutes ?? 5) * 60_000,
+    timeZone: cs?.timeZone ?? 'UTC',
+    defaultMode: cs?.defaultMode ?? 'HOLD',
+    firstRow: cs?.firstRow ?? 1,
+  });
+  if (cs) logger.info(`Daily control sheet enabled (${cs.range}, every ${cs.pollMinutes} min, default ${cs.defaultMode})`);
+  bot = new GridBot(config, new Exchange(config.binance), new StateStore(config.dataDir), notifier, control);
   await bot.start();
 }
 

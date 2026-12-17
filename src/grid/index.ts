@@ -95,10 +95,16 @@ export function computeGridPlan(grid: GridConfig, filters: SymbolFilters): GridP
         `Slot ${i}: quantity ${quantity} is below the exchange minimum ${filters.minQty}. Increase capital or reduce levels.`,
       );
     }
-    if (quantity * buyPrice < filters.minNotional || sellQty * sellPrice < filters.minNotional) {
+    // Report whichever side actually fails: the sell is smaller (fee allowance + lot rounding).
+    const buyValue = quantity * buyPrice;
+    const sellValue = sellQty * sellPrice;
+    if (buyValue < filters.minNotional || sellValue < filters.minNotional) {
+      const which =
+        buyValue < filters.minNotional
+          ? `buy order value ~${buyValue.toFixed(2)} ${filters.quoteAsset}`
+          : `sell order value ~${sellValue.toFixed(2)} ${filters.quoteAsset} (${sellQty} after fee allowance and lot rounding)`;
       throw new GridError(
-        `Slot ${i}: order value ~${(quantity * buyPrice).toFixed(2)} ${filters.quoteAsset} is below the exchange minimum ` +
-          `${filters.minNotional}. Increase capital or reduce levels.`,
+        `Slot ${i}: ${which} is below the exchange minimum ${filters.minNotional}. Increase capital or reduce levels.`,
       );
     }
     slots.push({ index: i, buyPrice, sellPrice, quantity });

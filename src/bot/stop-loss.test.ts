@@ -29,10 +29,11 @@ function makeConfig(dataDir: string): Config {
   return {
     binance: { apiKey: 'k', apiSecret: 's', useTestnet: true, httpBase: 'http://unused' },
     grid: { symbol: 'BTCUSDT', lowerBound: 50000, upperBound: 70000, levels: 5, capitalUsdt: 125 },
-    risk: { stopLossPercent: 15, breakoutPause: true },
+    risk: { stopLossPercent: 15, breakoutPause: true, breakoutBelowAction: 'PAUSE', confirmChecks: 1 },
     checkIntervalSeconds: 60,
     heartbeatIntervalHours: 24,
     statusPage: null,
+    controlSheet: null,
     anthropicApiKey: null,
     smtp: null,
     logLevel: 'error',

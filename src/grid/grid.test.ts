@@ -97,7 +97,14 @@ describe('computeGridPlan', () => {
   });
 
   it('throws when capital per slot is below the exchange minimum notional', () => {
-    expect(() => computeGridPlan({ ...grid, capitalUsdt: 20 }, filters)).toThrow(/minimum/);
+    expect(() => computeGridPlan({ ...grid, capitalUsdt: 20 }, filters)).toThrow(/buy order value .* below the exchange minimum/);
+  });
+
+  it('names the sell side when only the sell falls below the minimum after rounding', () => {
+    // The live case from October: $18 over 3 slots buys 0.00007 BTC at 79000 ($5.53), but the
+    // fee-adjusted sell rounds down to 0.00006 at 81333 ($4.88).
+    const small: GridConfig = { symbol: 'BTCUSDT', lowerBound: 79000, upperBound: 86000, levels: 4, capitalUsdt: 18 };
+    expect(() => computeGridPlan(small, filters)).toThrow(/sell order value ~4\.88/);
   });
 
   it('reports spacing and profitability', () => {

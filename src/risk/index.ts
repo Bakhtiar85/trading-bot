@@ -69,8 +69,10 @@ export interface RiskInput {
  * Evaluate the safety rules in priority order:
  *   1. Stop-loss (applies while RUNNING *and* PAUSED — a paused bot can still hold coins that keep
  *      falling, and liquidating them is protective, not a resumption of trading).
- *   2. Breakout (only while RUNNING).
- * A STOPPED bot never produces further actions.
+ *   2. Breakout (only while RUNNING): PAUSE, or for a break below with BREAKOUT_BELOW_ACTION=SELL,
+ *      EXIT (sell everything and stop).
+ * A STOPPED bot never produces further actions. Requiring the same decision on consecutive checks
+ * (CONFIRM_CHECKS) is the caller's job, since it needs memory across checks.
  */
 export function evaluateRisk(input: RiskInput): RiskDecision {
   const { price, ledger, grid, risk, status } = input;
@@ -86,7 +88,11 @@ export function evaluateRisk(input: RiskInput): RiskDecision {
 
   const direction = breakoutDirection(price, grid);
   if (direction === null) return { action: 'NONE' };
-  if (risk.breakoutPause) return { action: 'BREAKOUT_PAUSE', direction };
+  if (risk.breakoutPause) {
+    // Below the range the bot holds coins that keep losing value; optionally sell instead of pausing.
+    if (direction === 'BELOW' && risk.breakoutBelowAction === 'SELL') return { action: 'BREAKOUT_EXIT', direction };
+    return { action: 'BREAKOUT_PAUSE', direction };
+  }
   if (!input.breakoutAlertActive) return { action: 'BREAKOUT_ALERT', direction };
   return { action: 'NONE' };
 }

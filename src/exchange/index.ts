@@ -159,6 +159,12 @@ export class Exchange {
     return price;
   }
 
+  /** Most recent `limit` daily candles (the last one is today's, still forming). */
+  async getDailyCandles(symbol: string, limit: number): Promise<Array<{ high: number; low: number; close: number }>> {
+    const rows = await this.client.candles({ symbol, interval: '1d', limit });
+    return rows.map((c) => ({ high: toNumber(c.high, 'high'), low: toNumber(c.low, 'low'), close: toNumber(c.close, 'close') }));
+  }
+
   async getSymbolFilters(symbol: string): Promise<SymbolFilters> {
     const info = await this.untyped.exchangeInfo({ symbol });
     const symbols = isRecord(info) && Array.isArray(info.symbols) ? (info.symbols as unknown[]) : [];

@@ -32,6 +32,7 @@ const HELP = `Usage: npm run backtest -- [options]
   --fee <pct>          fee per fill, % (0.075 with BNB discount)             [0.1]
   --slippage <pct>     slippage on market orders, %                          [0.02]
   --swing <n>          candles on each side that define a swing              [2]
+  --confirm <n>        grid: checks in a row before a pause/sell (live CONFIRM_CHECKS) [2]
   --strategies <list>  comma-separated: ${ALL.join(',')}
   --out <dir>          where results are written                             [data/backtests]
 `;
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
       fee: { type: 'string' },
       slippage: { type: 'string' },
       swing: { type: 'string' },
+      confirm: { type: 'string' },
       strategies: { type: 'string' },
       out: { type: 'string', default: path.join('data', 'backtests') },
       help: { type: 'boolean', default: false },
@@ -108,6 +110,7 @@ async function main(): Promise<void> {
     lowerBound: num(values.lower, Math.round((firstPrice * 0.9) / 100) * 100, 'lower'),
     upperBound: num(values.upper, Math.round((firstPrice * 1.1) / 100) * 100, 'upper'),
     levels: num(values.levels, 6, 'levels'),
+    confirmChecks: num(values.confirm, 2, 'confirm'),
     filters,
   };
   const swing = num(values.swing, 2, 'swing');
@@ -128,7 +131,7 @@ async function main(): Promise<void> {
 
   console.log(
     `\nPeriod: ${new Date(from).toISOString().slice(0, 16)} .. ${new Date(to).toISOString().slice(0, 16)} UTC   ` +
-      `BTC ${firstPrice} -> ${lastPrice} (${(((lastPrice - firstPrice) / firstPrice) * 100).toFixed(1)}%)`,
+      `${symbol} ${firstPrice} -> ${lastPrice} (${(((lastPrice - firstPrice) / firstPrice) * 100).toFixed(1)}%)`,
   );
   console.log(
     `Capital $${settings.capitalUsdt}, fee ${(settings.feeRate * 100).toFixed(3)}%/fill, slippage ${(settings.slippage * 100).toFixed(3)}%, ` +

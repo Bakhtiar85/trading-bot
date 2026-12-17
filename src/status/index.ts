@@ -193,9 +193,34 @@ export function renderPage(
   ];
   if (snap) {
     rows.push(
+      ...(snap.control
+        ? ([
+            [
+              'Control',
+              `${snap.control.mode} (${snap.control.date}, ${snap.control.source === 'sheet' ? 'from your sheet' : 'safe default'})` +
+                (snap.control.reason ? ` — ${snap.control.reason}` : '') +
+                (snap.control.note ? ` [${snap.control.note}]` : ''),
+            ],
+          ] as Array<[string, string]>)
+        : []),
       ['Pair', `${snap.symbol}${snap.testnet ? ' (TESTNET)' : ''}`],
       ['Price', fmt(snap.price)],
-      ['Range', `${snap.lowerBound} – ${snap.upperBound}`],
+      [
+        'Range',
+        `${snap.lowerBound} – ${snap.upperBound}` +
+          (snap.levels !== undefined ? `, ${snap.levels} levels` : '') +
+          (snap.stopLossPercent !== undefined ? `, stop-loss ${snap.stopLossPercent}%` : ''),
+      ],
+      ...(snap.pendingGrid ? ([['Pending change', snap.pendingGrid]] as Array<[string, string]>) : []),
+      ...(snap.suggestion
+        ? ([
+            [
+              'Suggested range',
+              `Lower ${snap.suggestion.lowerBound}, Upper ${snap.suggestion.upperBound}, Levels ${snap.suggestion.levels ?? '–'}` +
+                (snap.suggestion.atrPercent !== null ? ` (typical daily move ${snap.suggestion.atrPercent}%)` : ''),
+            ],
+          ] as Array<[string, string]>)
+        : []),
       ['Equity', `${fmt(snap.equityUsdt)} / ${snap.capitalUsdt} USDT`],
       ['Drawdown', `${fmt(snap.drawdownPercent)}%`],
       ['Holdings', `${snap.ledger.base} base + ${fmt(snap.ledger.quote)} USDT`],

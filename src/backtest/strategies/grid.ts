@@ -15,8 +15,10 @@ export interface GridParams {
   lowerBound: number;
   upperBound: number;
   levels: number;
-  /** false = live behaviour (pause, keep coins); true = sell everything when price breaks below. */
+  /** false = pause and keep coins (BREAKOUT_BELOW_ACTION=PAUSE); true = sell everything (=SELL). */
   exitOnDownBreak: boolean;
+  /** Same as the live CONFIRM_CHECKS: candles in a row a rule must trigger on before acting. Default 1. */
+  confirmChecks?: number;
   filters: SymbolFilters;
 }
 
@@ -63,7 +65,11 @@ export function runGrid(
   const risk: RiskConfig = {
     stopLossPercent: settings.stopLossPercent > 0 ? settings.stopLossPercent : Number.POSITIVE_INFINITY,
     breakoutPause: true,
+    breakoutBelowAction: params.exitOnDownBreak ? 'SELL' : 'PAUSE',
+    confirmChecks: params.confirmChecks ?? 1,
   };
+  /** Consecutive candles the current rule has triggered on (count 0 = none pending). */
+  const streak = { key: '', count: 0 };
 
   let plan;
   try {
@@ -118,19 +124,28 @@ export function runGrid(
       breakoutAlertActive: false,
     });
 
+    // Same confirmation rule as the live bot: act only after `confirmChecks` candles in a row.
+    if (decision.action === 'NONE') {
+      streak.count = 0;
+      continue;
+    }
+    const key = 'direction' in decision ? `${decision.action}:${decision.direction}` : decision.action;
+    streak.count = streak.count > 0 && streak.key === key ? streak.count + 1 : 1;
+    streak.key = key;
+    if (streak.count < risk.confirmChecks) continue;
+    streak.count = 0;
+
     if (decision.action === 'STOP_LOSS') {
       status = 'STOPPED';
       pendingSell = 'stop-loss';
       endState = `STOPPED (stop-loss, ${decision.drawdownPercent.toFixed(1)}%) at ${iso(c.openTime)}`;
+    } else if (decision.action === 'BREAKOUT_EXIT') {
+      status = 'STOPPED';
+      pendingSell = 'sold on breakout below range';
+      endState = `STOPPED (sold on break below range) at ${iso(c.openTime)}`;
     } else if (decision.action === 'BREAKOUT_PAUSE') {
-      if (params.exitOnDownBreak && decision.direction === 'BELOW') {
-        status = 'STOPPED';
-        pendingSell = 'sold on breakout below range';
-        endState = `STOPPED (sold on break below range) at ${iso(c.openTime)}`;
-      } else {
-        status = 'PAUSED';
-        endState = `PAUSED (break ${decision.direction.toLowerCase()} range) at ${iso(c.openTime)}`;
-      }
+      status = 'PAUSED';
+      endState = `PAUSED (break ${decision.direction.toLowerCase()} range) at ${iso(c.openTime)}`;
     }
   }
 

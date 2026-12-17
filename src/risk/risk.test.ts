@@ -3,7 +3,7 @@ import type { GridConfig, Ledger, RiskConfig } from '../types';
 import { checkLedgerAgainstAccount, evaluateRisk } from './index';
 
 const grid: GridConfig = { symbol: 'BTCUSDT', lowerBound: 90000, upperBound: 100000, levels: 10, capitalUsdt: 100 };
-const risk: RiskConfig = { stopLossPercent: 15, breakoutPause: true };
+const risk: RiskConfig = { stopLossPercent: 15, breakoutPause: true, breakoutBelowAction: 'PAUSE', confirmChecks: 1 };
 const ledger = (quote: number, base: number): Ledger => ({ quote, base, realizedTrades: 0 });
 
 describe('evaluateRisk', () => {
@@ -26,6 +26,17 @@ describe('evaluateRisk', () => {
     const alertOnly = { ...input, risk: { ...risk, breakoutPause: false } };
     expect(evaluateRisk(alertOnly).action).toBe('BREAKOUT_ALERT');
     expect(evaluateRisk({ ...alertOnly, breakoutAlertActive: true }).action).toBe('NONE');
+  });
+
+  it('BREAKOUT_BELOW_ACTION=SELL exits on a break below, but still only pauses on a break above', () => {
+    const sellBelow = { ...base, ledger: ledger(100, 0), status: 'RUNNING' as const, risk: { ...risk, breakoutBelowAction: 'SELL' as const } };
+    expect(evaluateRisk({ ...sellBelow, price: 89000 })).toEqual({ action: 'BREAKOUT_EXIT', direction: 'BELOW' });
+    expect(evaluateRisk({ ...sellBelow, price: 101000 })).toEqual({ action: 'BREAKOUT_PAUSE', direction: 'ABOVE' });
+  });
+
+  it('a stop-loss still wins over a breakout exit', () => {
+    const input = { ...base, price: 60000, ledger: ledger(50, 0.0005), status: 'RUNNING' as const, risk: { ...risk, breakoutBelowAction: 'SELL' as const } };
+    expect(evaluateRisk(input).action).toBe('STOP_LOSS');
   });
 });
 
