@@ -22,27 +22,72 @@ in the daily heartbeat email.
 
 ## The sheet
 
-Create a Google Sheet with a tab named **`Control`**:
+The bot reads columns **A–H** of a tab named **`Control`**, starting at row 2. Row 1 holds the
+headers; anything in column **I** or beyond is ignored, so you can keep notes there.
 
-| | A | B | C | D | E | F | G | H |
-|---|---|---|---|---|---|---|---|---|
-| **1** | Date | Mode | Reason | Lower | Upper | Levels | Capital | Stop-loss % |
-| **2** | 2026-12-18 | HOLD | FOMC decision tomorrow | | | | | |
-| **3** | 2026-12-19 | RUN | New range after FOMC | 3370 | 3970 | 7 | 35 | 10 |
-| **4** | 2026-12-20 | RUN | Calm | | | | | |
+| | A | B | C | D | E | F | G | H | I |
+|---|---|---|---|---|---|---|---|---|---|
+| **1** | Date | Mode | Reason | Lower | Upper | Levels | Capital | Stop-loss % | Notes |
+| **2** | 2026-12-18 | HOLD | First start: checking logs | | | | | | Bot only reads A–H |
+| **3** | 2026-12-19 | RUN | Start grid around 3670 | 3370 | 3970 | 7 | 35 | 10 | Suggestion from email |
+| **4** | 2026-12-20 | RUN | Calm, inside range | | | | | | Blank D–H = keep grid |
+| **5** | 2026-12-21 | HOLD | FOMC decision tomorrow | | | | | | |
 
 Columns **A–C are required**; **D–H are optional** and change the grid (see below).
 
-- **Date:** the day the row applies to, in `CONTROL_TIMEZONE` (Pakistan time by default). Type it
-  as `2026-12-18`; Sheets turns it into a real date, which is fine.
-- **Mode:** tip: Data → Data validation → *Dropdown* with `RUN, HOLD, PAUSE, EXIT`, so you can't
-  mistype it.
-- **Reason:** one line for your own record. It's shown in emails, never interpreted.
+### Setting up the template (5 minutes)
+
+1. **Name the tab `Control`.** A new sheet's tab is called `Sheet1`: right-click it at the bottom,
+   choose **Rename**, and type `Control` exactly (capital C). A different name gives the error
+   `Unable to parse range`.
+2. **Paste the header and example rows.** Click cell **A1**, copy the block below, and paste. The
+   columns separate automatically. Then delete the example rows (2–5) or change their dates.
+
+   ```
+   Date	Mode	Reason	Lower	Upper	Levels	Capital	Stop-loss %	Notes
+   2026-12-18	HOLD	First start: checking logs						Bot only reads A-H
+   2026-12-19	RUN	Start grid around 3670	3370	3970	7	35	10	Suggestion from email
+   2026-12-20	RUN	Calm, inside range						Blank D-H = keep grid
+   2026-12-21	HOLD	FOMC decision tomorrow
+   ```
+
+   If everything lands in column A, use **Data → Split text to columns** with separator **Tab**.
+3. **Freeze the header:** View → Freeze → **1 row**.
+4. **Make Mode a dropdown** so it can't be mistyped: select column **B** (B2 down) → **Data →
+   Data validation → Add rule → Dropdown** with the options `RUN`, `HOLD`, `PAUSE`, `EXIT` →
+   under *Advanced options* choose **Reject the input** → **Done**.
+5. **Format the dates:** select column **A** → **Format → Number → Custom date and time** →
+   `yyyy-mm-dd`. This only changes how dates look; the bot reads the date itself either way.
+6. **Format D–H as plain numbers:** select columns **D–H** → **Format → Number → Number**. Don't
+   use currency formatting or thousands separators in typed values: `3370`, not `$3,370`. (The bot
+   copes with commas and `%`, but plain numbers avoid surprises.)
+7. **Share it with the bot:** **Share** → paste the service account email (it looks like
+   `name@project.iam.gserviceaccount.com`) → **Viewer** → untick *Notify* → **Share**. The bot
+   only ever reads; it can't change your sheet.
+
+### Your daily routine
+
+- Add **one row per day**, below the previous ones, with **today's date** (Pakistan time).
+- Choose the **Mode**, and write a short **Reason**. It's shown in emails, never interpreted.
+- Leave **D–H blank**, unless you want to change the grid that day. To use the bot's daily
+  suggestion, copy its Lower, Upper and Levels from the heartbeat email or status page into D–F.
 - **Changing your mind during the day:** edit today's Mode, or add another row with today's date.
   The **last** row for a date wins. The bot notices within `CONTROL_POLL_MINUTES` (5 by default).
+- **Forgot a day?** The bot uses `HOLD` (no new buys, sells continue) and emails you.
 
-The bot reads all columns in one request every 5 minutes (about 300 small requests a day, far
-inside Google's free limits).
+The bot reads A–H in one request every 5 minutes (about 300 small requests a day, far inside
+Google's free limits).
+
+### Common mistakes
+
+| Problem | What you'll see | Fix |
+|---|---|---|
+| Tab isn't named `Control` | Log: `Unable to parse range`; bot uses `HOLD` | Rename the tab, or set `CONTROL_SHEET_RANGE` to match |
+| Sheet not shared with the service account | Log: `403` / `The caller does not have permission`; bot uses `HOLD` | Share with the service account email as Viewer |
+| Wrong `CONTROL_SHEET_ID` | Log: `404` / `Requested entity was not found` | Copy the ID between `/d/` and `/edit` in the sheet URL |
+| Today's date typed as `18/12/2026` | "No row for today" email; bot uses `HOLD` | Use `2026-12-18` (or a real date from the date picker) |
+| Mode typed as `Buy`, `Go`, … | "No valid entry" email; bot uses `HOLD` | Use the dropdown: only RUN, HOLD, PAUSE, EXIT |
+| Capital above `.env` or a looser stop-loss | "Grid settings ignored" email; grid unchanged | Stay within the `.env` ceilings |
 
 ## Changing the grid from the sheet (columns D–H)
 
